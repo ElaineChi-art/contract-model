@@ -1,0 +1,28 @@
+name: verify-js
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: '取模型與評測結果的 run id', required: true }
+permissions:
+  contents: read
+  actions: read
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/download-artifact@v4
+        with: { name: model, path: model, run-id: '${{ inputs.run_id }}', github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: metrics_model_quantized.onnx, path: m, run-id: '${{ inputs.run_id }}', github-token: '${{ github.token }}' }
+      - run: cd js && npm install --no-audit --no-fund && node check.mjs ../model contract-clause ../m/metrics_model_quantized.onnx.json ../js_check.json
+      - run: cd js && node infer.mjs ../model contract-clause "Either party may terminate this Agreement for convenience upon thirty (30) days prior written notice."
+      - run: cd js && npx playwright install --with-deps chromium
+      - run: |
+          python3 -m http.server 8000 >/dev/null 2>&1 &
+          sleep 2
+          cd js && node browser_check.mjs http://localhost:8000/js/browser.html ../browser_check.json
+      - uses: actions/upload-artifact@v4
+        with: { name: js_check_verify, path: '*_check.json' }

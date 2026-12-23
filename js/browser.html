@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><meta charset="utf-8"><title>條款辨識模型｜瀏覽器實測</title>
+<body><pre id="out">載入中…</pre>
+<script type="module">
+// 瀏覽器端推論：模型檔從同一個網站讀取，合約文字不送出去。
+import { env, AutoTokenizer, AutoModelForSequenceClassification } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
+env.allowRemoteModels = false;
+env.allowLocalModels = true;
+env.localModelPath = '/model/';
+const out = document.getElementById('out');
+try {
+  const tokenizer = await AutoTokenizer.from_pretrained('contract-clause');
+  const model = await AutoModelForSequenceClassification.from_pretrained('contract-clause', { dtype: 'q8', device: 'wasm' });
+  const ref = (await (await fetch('/m/metrics_model_quantized.onnx.json')).json()).js_check_samples;
+  const sig = x => 1 / (1 + Math.exp(-x));
+  let maxDiff = 0, top1 = 0; const t0 = performance.now();
+  for (let i = 0; i < ref.texts.length; i++) {
+    const { logits } = await model(await tokenizer([ref.texts[i]], { truncation: true, max_length: 256 }));
+    const p = Array.from(logits.data, sig);
+    p.forEach((v, c) => { maxDiff = Math.max(maxDiff, Math.abs(v - ref.probs[i][c])); });
+    const am = a => a.indexOf(Math.max(...a));
+    if (am(p) === am(ref.probs[i])) top1++;
+  }
+  window.RESULT = { ok: true, samples: ref.texts.length, max_abs_prob_diff: maxDiff, top1_agree: top1,
+    ms_per_paragraph: (performance.now() - t0) / ref.texts.length, userAgent: navigator.userAgent };
+} catch (e) { window.RESULT = { ok: false, error: String(e && e.stack || e) }; }
+out.textContent = JSON.stringify(window.RESULT, null, 1);
+</script></body></html>

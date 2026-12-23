@@ -24,7 +24,7 @@ jobs:
           cp art/model/train_log.json art/model/data_stats.json art/model/export.out rel/ || true
           cp art/metrics_model_quantized.onnx/*.json rel/metrics.json
           cp art/metrics_model.onnx/*.json rel/metrics_fp32.json
-          cp art/js_check/js_check.json rel/
+          cp art/js_check/*.json rel/
           python3 -c "import json;c=json.load(open('$M/config.json'));t=json.load(open('rel/metrics.json'))['thresholds'];json.dump({'labels':[c['id2label'][str(i)] for i in range(len(c['id2label']))],'thresholds':t},open('rel/labels.json','w'),ensure_ascii=False,indent=1)"
           cp MODEL_CARD.md rel/README.md
           ls -la rel
