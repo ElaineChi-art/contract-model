@@ -1,0 +1,32 @@
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: 'train-eval-release 的 run id', required: true }
+      tag: { description: 'Release tag', required: true }
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: art, run-id: '${{ inputs.run_id }}', github-token: '${{ github.token }}' }
+      - run: |
+          set -e
+          ls -R art | head -50
+          M=art/model/contract-clause
+          mkdir -p rel
+          cp $M/onnx/model_quantized.onnx rel/model_quantized.onnx
+          cp $M/config.json $M/tokenizer.json $M/tokenizer_config.json $M/special_tokens_map.json rel/
+          cp art/model/train_log.json art/model/data_stats.json art/model/export.out rel/ || true
+          cp art/metrics_model_quantized.onnx/*.json rel/metrics.json
+          cp art/metrics_model.onnx/*.json rel/metrics_fp32.json
+          cp art/js_check/js_check.json rel/
+          python3 -c "import json;c=json.load(open('$M/config.json'));t=json.load(open('rel/metrics.json'))['thresholds'];json.dump({'labels':[c['id2label'][str(i)] for i in range(len(c['id2label']))],'thresholds':t},open('rel/labels.json','w'),ensure_ascii=False,indent=1)"
+          cp MODEL_CARD.md rel/README.md
+          ls -la rel
+          gh release create "${{ inputs.tag }}" rel/* --title "contract-clause ${{ inputs.tag }}" --notes-file MODEL_CARD.md
+        env: { GH_TOKEN: '${{ github.token }}' }

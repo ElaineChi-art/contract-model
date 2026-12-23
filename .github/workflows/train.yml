@@ -1,0 +1,83 @@
+name: train-eval-release
+on:
+  workflow_dispatch:
+    inputs:
+      budget_min: { description: '訓練時間預算（分鐘）', default: '285' }
+      epochs: { description: '最多幾個 epoch', default: '4' }
+      max_steps: { description: '最多步數（0=不限，煙霧測試用）', default: '0' }
+      from_run: { description: '略過訓練，改用某次 run 的 checkpoint（run id）', default: '' }
+permissions:
+  contents: write
+  actions: read
+env:
+  PIP_PKGS: "transformers==4.46.3 tokenizers==0.20.3 onnx==1.17.0 onnxruntime==1.20.1 scikit-learn==1.5.2 numpy<2 safetensors"
+jobs:
+  train:
+    if: ${{ inputs.from_run == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu && pip install -q $PIP_PKGS
+      - run: curl -sL -o data.zip https://github.com/TheAtticusProject/cuad/raw/main/data.zip && unzip -q data.zip -d cuad && python src/prep.py cuad prep
+      - run: nproc && free -g
+      - run: python src/train.py --data prep --out ckpt --budget_min ${{ inputs.budget_min }} --epochs ${{ inputs.epochs }} --max_steps ${{ inputs.max_steps }} 2>&1 | tee train.out
+      - if: always()
+        run: cp train.out prep/data_stats.json ckpt/ || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: ckpt, path: ckpt, retention-days: 30 }
+  export:
+    needs: train
+    if: ${{ always() && (needs.train.result == 'success' || inputs.from_run != '') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu && pip install -q $PIP_PKGS
+      - uses: actions/download-artifact@v4
+        with:
+          name: ckpt
+          path: ckpt
+          run-id: ${{ inputs.from_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - run: python src/export_onnx.py ckpt model/contract-clause 2>&1 | tee export.out && cp export.out ckpt/train_log.json ckpt/data_stats.json model/ 2>/dev/null; ls -la model/contract-clause model/contract-clause/onnx
+      - uses: actions/upload-artifact@v4
+        with: { name: model, path: model, retention-days: 30 }
+  eval:
+    needs: export
+    if: ${{ always() && needs.export.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: [model_quantized.onnx, model.onnx]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - run: pip install -q $PIP_PKGS
+      - run: curl -sL -o data.zip https://github.com/TheAtticusProject/cuad/raw/main/data.zip && unzip -q data.zip -d cuad && python src/prep.py cuad prep
+      - uses: actions/download-artifact@v4
+        with: { name: model, path: model }
+      - run: python src/evaluate_para.py model/contract-clause ${{ matrix.variant }} prep metrics_${{ matrix.variant }}.json data/zh_test.jsonl
+      - uses: actions/upload-artifact@v4
+        with: { name: 'metrics_${{ matrix.variant }}', path: 'metrics_${{ matrix.variant }}.json' }
+  node:
+    needs: eval
+    if: ${{ always() && needs.eval.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - uses: actions/download-artifact@v4
+        with: { name: model, path: model }
+      - uses: actions/download-artifact@v4
+        with: { name: metrics_model_quantized.onnx, path: m }
+      - run: cd js && npm install --no-audit --no-fund && node check.mjs ../model contract-clause ../m/metrics_model_quantized.onnx.json ../js_check.json
+      - run: cd js && node infer.mjs ../model contract-clause "Either party may terminate this Agreement for convenience upon thirty (30) days prior written notice."
+      - uses: actions/upload-artifact@v4
+        with: { name: js_check, path: js_check.json }
