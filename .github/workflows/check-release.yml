@@ -1,0 +1,42 @@
+name: check-release
+# 從 Release 下載已發布的模型檔，在 GitHub Actions 上獨立重跑：段落評測（int8）、Node transformers.js、無頭 Chromium，結果回傳到同一個 Release。
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'Release tag', required: true }
+permissions:
+  contents: write
+env:
+  PIP_PKGS: "transformers==4.46.3 tokenizers==0.20.3 onnxruntime==1.20.1 scikit-learn==1.5.2 numpy<2"
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: |
+          mkdir -p rel model/contract-clause/onnx
+          gh release download "${{ inputs.tag }}" -D rel
+          cp rel/config.json rel/tokenizer.json rel/tokenizer_config.json model/contract-clause/
+          cp rel/special_tokens_map.json model/contract-clause/ 2>/dev/null || true
+          cp rel/model_quantized.onnx model/contract-clause/onnx/
+          ls -la rel model/contract-clause model/contract-clause/onnx
+      - run: pip install -q $PIP_PKGS
+      - run: curl -sL -o data.zip https://github.com/TheAtticusProject/cuad/raw/main/data.zip && unzip -q data.zip -d cuad && python src/prep.py cuad prep
+      - run: mkdir -p m && python src/evaluate_para.py model/contract-clause model_quantized.onnx prep m/metrics_model_quantized.onnx.json data/zh_test.jsonl
+      - run: cd js && npm install --no-audit --no-fund && node check.mjs ../model contract-clause ../m/metrics_model_quantized.onnx.json ../js_check.json
+      - run: cd js && node infer.mjs ../model contract-clause "Either party may terminate this Agreement for convenience upon thirty (30) days prior written notice."
+      - run: cd js && npx playwright install --with-deps chromium
+      - run: |
+          python3 -m http.server 8000 >/dev/null 2>&1 &
+          sleep 2
+          cd js && node browser_check.mjs http://localhost:8000/js/browser.html ../browser_check.json
+      - run: |
+          cp m/metrics_model_quantized.onnx.json metrics_gha_rerun.json
+          gh release upload "${{ inputs.tag }}" metrics_gha_rerun.json js_check.json browser_check.json --clobber
+      - uses: actions/upload-artifact@v4
+        with: { name: checks, path: '*.json' }
