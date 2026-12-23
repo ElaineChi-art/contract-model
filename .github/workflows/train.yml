@@ -2,8 +2,9 @@ name: train-eval-release
 on:
   workflow_dispatch:
     inputs:
-      budget_min: { description: '訓練時間預算（分鐘）', default: '285' }
-      epochs: { description: '最多幾個 epoch', default: '4' }
+      budget_min: { description: '訓練時間預算（分鐘）', default: '290' }
+      epochs: { description: '最多幾個 epoch', default: '5' }
+      neg_ratio: { description: '每 epoch 負例數＝正例數×此值', default: '3' }
       max_steps: { description: '最多步數（0=不限，煙霧測試用）', default: '0' }
       from_run: { description: '略過訓練，改用某次 run 的 checkpoint（run id）', default: '' }
 permissions:
@@ -23,7 +24,7 @@ jobs:
       - run: pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu && pip install -q $PIP_PKGS
       - run: curl -sL -o data.zip https://github.com/TheAtticusProject/cuad/raw/main/data.zip && unzip -q data.zip -d cuad && python src/prep.py cuad prep
       - run: nproc && free -g
-      - run: python src/train.py --data prep --out ckpt --budget_min ${{ inputs.budget_min }} --epochs ${{ inputs.epochs }} --max_steps ${{ inputs.max_steps }} 2>&1 | tee train.out
+      - run: python src/train.py --data prep --out ckpt --budget_min ${{ inputs.budget_min }} --epochs ${{ inputs.epochs }} --max_steps ${{ inputs.max_steps }} --neg_ratio ${{ inputs.neg_ratio }} 2>&1 | tee train.out
       - if: always()
         run: cp train.out prep/data_stats.json ckpt/ || true
       - if: always()
@@ -52,6 +53,7 @@ jobs:
     if: ${{ always() && needs.export.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         variant: [model_quantized.onnx, model.onnx]
     steps:

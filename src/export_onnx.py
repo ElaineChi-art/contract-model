@@ -13,7 +13,8 @@ tok.save_pretrained(out)
 model.config.save_pretrained(out)
 x = tok(['Governing law: State of New York.', 'This Agreement shall be governed by the laws of Taiwan and any dispute'],
         padding=True, return_tensors='pt')
-names = ['input_ids', 'attention_mask', 'token_type_ids']
+names = [n for n in ('input_ids', 'attention_mask', 'token_type_ids') if n in x]
+print('onnx inputs', names)
 args = tuple(x[n] for n in names)
 fp32 = os.path.join(out, 'onnx', 'model.onnx')
 torch.onnx.export(model, args, fp32, input_names=names, output_names=['logits'],

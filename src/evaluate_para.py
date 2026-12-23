@@ -16,6 +16,7 @@ L = len(labels)
 tok = AutoTokenizer.from_pretrained(mdir)
 so = ort.SessionOptions(); so.intra_op_num_threads = os.cpu_count() or 4
 sess = ort.InferenceSession(os.path.join(mdir, 'onnx', fname), so, providers=['CPUExecutionProvider'])
+IN = [i.name for i in sess.get_inputs()]
 
 
 def load(p):
@@ -28,7 +29,7 @@ def predict(texts, bs=32):
     for k in range(0, len(texts), bs):
         idx = order[k:k + bs]
         x = tok([texts[i] for i in idx], truncation=True, max_length=256, padding=True, return_tensors='np')
-        lo = sess.run(None, {n: x[n].astype(np.int64) for n in ('input_ids', 'attention_mask', 'token_type_ids')})[0]
+        lo = sess.run(None, {n: (x[n] if n in x else np.zeros_like(x['input_ids'])).astype(np.int64) for n in IN})[0]
         out[idx] = 1 / (1 + np.exp(-lo))
     return out
 
