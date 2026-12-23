@@ -2,12 +2,13 @@
 // 規則（照抄 contract-review/test/findereval.js）：段落＝以空白行切開（/\S[\s\S]*?(?=\n\s*\n|$)/g），空白壓成一格；
 //   段落與某類標註有任何重疊（a < 段落尾 且 b > 段落頭）＝正例；預測分數 >= 門檻＝陽性；micro 加總 41 類。
 // 另外算「類 AUPR」：把所有（段落×類型）依分數排序算 average precision（micro）與逐類平均（macro）。
-// 用法: node desk_eval.mjs <cuad test.json> <模型上層資料夾> <模型名> <labels.json> <finder.js 或 -> <out.json>
+// 用法: node desk_eval.mjs <cuad test.json> <模型上層資料夾> <模型名> <labels.json> <finder.js 或 -> <out.json> <adapter/finder-contract-clause.js>
+// 模型分數一律經由轉接器（審約台實際會用的程式）取得。
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { env, AutoTokenizer, AutoModelForSequenceClassification } from '@huggingface/transformers';
+import * as T from '@huggingface/transformers';
 
-const [testPath, root, name, labelsPath, finderPath, outPath] = process.argv.slice(2);
+const [testPath, root, name, labelsPath, finderPath, outPath, adapterPath] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(testPath, 'utf8')).data;
 const { labels, thresholds } = JSON.parse(fs.readFileSync(labelsPath, 'utf8'));
 const L = labels.length;
@@ -47,18 +48,22 @@ if (finderPath && finderPath !== '-') {
   res.keyword_v1 = { at_0_5: micro(S, () => 0.5), ...apStats(S) };
   console.log('keyword-v1', res.keyword_v1.at_0_5.recall.toFixed(3), res.keyword_v1.at_0_5.precision.toFixed(3), res.keyword_v1.micro_ap.toFixed(3));
 }
-env.allowRemoteModels = false; env.localModelPath = root;
-const tok = await AutoTokenizer.from_pretrained(name);
-const model = await AutoModelForSequenceClassification.from_pretrained(name, { dtype: 'q8' });
+const ContractClauseFinder = createRequire(import.meta.url)(adapterPath);
+const meta = JSON.parse(fs.readFileSync(labelsPath, 'utf8'));
+const finder = ContractClauseFinder({ transformers: T, modelRoot: root, modelName: name, labelsJson: meta, calibrate: false, batch: 16 });
 const S = new Array(P.length); const order = P.map((p, i) => i).sort((a, b) => P[a].t.length - P[b].t.length);
 const t0 = Date.now();
-for (let k = 0; k < order.length; k += 16) {
-  const idx = order.slice(k, k + 16);
-  const { logits } = await model(await tok(idx.map(i => P[i].t), { padding: true, truncation: true, max_length: 256 }));
-  idx.forEach((i, j) => { S[i] = Array.from(logits.data.slice(j * L, (j + 1) * L), x => 1 / (1 + Math.exp(-x))); });
+for (let k = 0; k < order.length; k += 160) {
+  const idx = order.slice(k, k + 160);
+  const out = await finder.predict(idx.map(i => P[i].t));
+  idx.forEach((i, j) => { S[i] = labels.map(l => out[j]['cuad:' + l]); });
   if (k % 1600 === 0) console.log(k, '/', P.length, ((Date.now() - t0) / 1000).toFixed(0) + 's');
 }
+// 轉接器 calibrate=true 時「分數 >= 0.5」等同「機率 >= 該類門檻」：抽查一致
+const cal = ContractClauseFinder({ transformers: T, modelRoot: root, modelName: name, labelsJson: meta, calibrate: true, batch: 16 });
+const chk = await cal.predict(P.slice(0, 50).map(p => p.t)); let agree = 0, tot = 0;
+chk.forEach((r, i) => labels.forEach((l, c) => { tot++; if ((r['cuad:' + l] >= 0.5) === (S[i][c] >= (thresholds[l] ?? 0.5))) agree++; }));
+res.adapter_calibration_check = { agree, total: tot };
 res.model = { at_0_5: micro(S, () => 0.5), at_val_thresholds: micro(S, c => thresholds[labels[c]] ?? 0.5), ...apStats(S) };
-for (const k of ['keyword_v1', 'model']) if (res[k]) for (const m of ['at_0_5', 'at_val_thresholds']) if (res[k][m]) delete res[k][m].per_hidden;
 console.log('model@0.5', res.model.at_0_5.recall.toFixed(3), res.model.at_0_5.precision.toFixed(3), 'model@val', res.model.at_val_thresholds.recall.toFixed(3), res.model.at_val_thresholds.precision.toFixed(3), 'microAP', res.model.micro_ap.toFixed(3), 'macroAP', res.model.macro_ap.toFixed(3));
 fs.writeFileSync(outPath, JSON.stringify(res, null, 1));
