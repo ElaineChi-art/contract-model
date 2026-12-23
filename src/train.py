@@ -17,6 +17,7 @@ ap.add_argument('--bs', type=int, default=16)
 ap.add_argument('--lr', type=float, default=8e-5)
 ap.add_argument('--max_steps', type=int, default=0)
 ap.add_argument('--seed', type=int, default=42)
+ap.add_argument('--fp16', type=int, default=0)
 ap.add_argument('--extra', default='', help='額外訓練段落 jsonl（例如機器翻譯成繁中的 CUAD 訓練段落）')
 a = ap.parse_args()
 
@@ -55,7 +56,7 @@ model.base_model.embeddings.word_embeddings.weight.requires_grad = False
 params = [p_ for p_ in model.parameters() if p_.requires_grad]
 print('trainable params', sum(p_.numel() for p_ in params), flush=True)
 opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
-scaler = torch.amp.GradScaler('cuda', enabled=DEV == 'cuda')
+scaler = torch.amp.GradScaler('cuda', enabled=DEV == 'cuda' and bool(a.fp16))
 model.to(DEV)
 lossf = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pw).to(DEV))
 
@@ -137,4 +138,29 @@ log['final_step'] = step
 log['epochs_done'] = step / steps_per_epoch
 log['train_minutes'] = (time.time() - t_train0) / 60
 save('final')
+# 驗證集快速檢查（只用驗證合約，不碰測試集）
+try:
+    from sklearn.metrics import average_precision_score
+    model.eval()
+    vr = [json.loads(l) for l in open(os.path.join(a.data, 'val.jsonl'), encoding='utf-8')]
+    venc = tok([r['text'] for r in vr], truncation=True, max_length=a.max_len)['input_ids']
+    VY = np.zeros((len(vr), L), dtype=np.int8)
+    for i, r in enumerate(vr):
+        VY[i, r['labels']] = 1
+    VP = np.zeros((len(vr), L), dtype=np.float32)
+    order = sorted(range(len(vr)), key=lambda i: len(venc[i]))
+    with torch.no_grad():
+        for k in range(0, len(order), 64):
+            b = order[k:k + 64]; m = max(len(venc[i]) for i in b)
+            ids = torch.full((len(b), m), tok.pad_token_id, dtype=torch.long); att = torch.zeros((len(b), m), dtype=torch.long)
+            for j, i in enumerate(b):
+                ids[j, :len(venc[i])] = torch.tensor(venc[i]); att[j, :len(venc[i])] = 1
+            VP[b] = torch.sigmoid(model(input_ids=ids.to(DEV), attention_mask=att.to(DEV)).logits).float().cpu().numpy()
+    has = [c for c in range(L) if VY[:, c].sum()]
+    log['val_macro_aupr'] = float(np.mean([average_precision_score(VY[:, c], VP[:, c]) for c in has]))
+    log['val_micro_aupr'] = float(average_precision_score(VY.reshape(-1), VP.reshape(-1)))
+    print('VAL macro AUPR %.4f micro AUPR %.4f' % (log['val_macro_aupr'], log['val_micro_aupr']), flush=True)
+    json.dump(log, open(os.path.join(a.out, 'train_log.json'), 'w'), indent=1)
+except Exception as e:
+    print('val check failed', e)
 print(json.dumps({k: v for k, v in log.items() if k != 'events'}, indent=1))

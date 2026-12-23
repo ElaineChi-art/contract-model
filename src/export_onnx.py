@@ -7,7 +7,7 @@ from onnxruntime.quantization import quantize_dynamic, QuantType
 
 ck, out = sys.argv[1], sys.argv[2]
 os.makedirs(os.path.join(out, 'onnx'), exist_ok=True)
-model = AutoModelForSequenceClassification.from_pretrained(ck).eval()
+model = AutoModelForSequenceClassification.from_pretrained(ck, attn_implementation='eager').eval()
 tok = AutoTokenizer.from_pretrained(ck)
 tok.save_pretrained(out)
 model.config.save_pretrained(out)
