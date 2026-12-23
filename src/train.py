@@ -17,14 +17,21 @@ ap.add_argument('--bs', type=int, default=16)
 ap.add_argument('--lr', type=float, default=8e-5)
 ap.add_argument('--max_steps', type=int, default=0)
 ap.add_argument('--seed', type=int, default=42)
+ap.add_argument('--extra', default='', help='額外訓練段落 jsonl（例如機器翻譯成繁中的 CUAD 訓練段落）')
 a = ap.parse_args()
 
 T0 = time.time()
 torch.manual_seed(a.seed); random.seed(a.seed); np.random.seed(a.seed)
 torch.set_num_threads(os.cpu_count() or 4)
+DEV = 'cuda' if torch.cuda.is_available() else 'cpu'
+print('device', DEV, flush=True)
 labels = json.load(open(os.path.join(a.data, 'labels.json')))
 L = len(labels)
 rows = [json.loads(l) for l in open(os.path.join(a.data, 'train.jsonl'), encoding='utf-8')]
+if a.extra:
+    ex = [json.loads(l) for l in open(a.extra, encoding='utf-8')]
+    print('extra rows', len(ex), flush=True)
+    rows += ex
 tok = AutoTokenizer.from_pretrained(a.base)
 enc = tok([r['text'] for r in rows], truncation=True, max_length=a.max_len)['input_ids']
 Y = np.zeros((len(rows), L), dtype=np.float32)
@@ -48,7 +55,9 @@ model.base_model.embeddings.word_embeddings.weight.requires_grad = False
 params = [p_ for p_ in model.parameters() if p_.requires_grad]
 print('trainable params', sum(p_.numel() for p_ in params), flush=True)
 opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
-lossf = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pw))
+scaler = torch.amp.GradScaler('cuda', enabled=DEV == 'cuda')
+model.to(DEV)
+lossf = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pw).to(DEV))
 
 
 def epoch_batches(ep):
@@ -74,9 +83,10 @@ def collate(b):
 
 
 def save(tag):
-    model.save_pretrained(a.out, safe_serialization=True)
+    model.to('cpu').save_pretrained(a.out, safe_serialization=True)
     tok.save_pretrained(a.out)
     json.dump(log, open(os.path.join(a.out, 'train_log.json'), 'w'), indent=1)
+    model.to(DEV)
     print(f'[saved {tag}]', flush=True)
 
 
@@ -103,10 +113,14 @@ while not done:
         for g in opt.param_groups:
             g['lr'] = lr
         ids, att, y = collate(b)
-        loss = lossf(model(input_ids=ids, attention_mask=att).logits, y)
-        loss.backward()
+        ids, att, y = ids.to(DEV), att.to(DEV), y.to(DEV)
+        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=DEV == 'cuda'):
+            logits = model(input_ids=ids, attention_mask=att).logits
+        loss = lossf(logits.float(), y)
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
-        opt.step(); opt.zero_grad()
+        scaler.step(opt); scaler.update(); opt.zero_grad()
         step += 1; run_loss += loss.item()
         if step % 100 == 0:
             el = time.time() - T0
