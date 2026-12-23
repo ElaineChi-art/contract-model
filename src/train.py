@@ -18,6 +18,8 @@ ap.add_argument('--lr', type=float, default=8e-5)
 ap.add_argument('--max_steps', type=int, default=0)
 ap.add_argument('--seed', type=int, default=42)
 ap.add_argument('--fp16', type=int, default=0)
+ap.add_argument('--pool', default='mean', choices=['mean', 'cls'])
+ap.add_argument('--head_lr_mult', type=float, default=20.0)
 ap.add_argument('--extra', default='', help='額外訓練段落 jsonl（例如機器翻譯成繁中的 CUAD 訓練段落）')
 a = ap.parse_args()
 
@@ -53,9 +55,21 @@ model = AutoModelForSequenceClassification.from_pretrained(
     id2label={i: l for i, l in enumerate(labels)}, label2id={l: i for i, l in enumerate(labels)})
 # 凍結詞嵌入（25 萬詞 × 384 維佔參數 80%，凍結可大幅省 CPU 時間，也保留多語言對齊）
 model.base_model.embeddings.word_embeddings.weight.requires_grad = False
+model.config.pooling = a.pool   # 自訂欄位：匯出 ONNX 時用同樣的池化
 params = [p_ for p_ in model.parameters() if p_.requires_grad]
-print('trainable params', sum(p_.numel() for p_ in params), flush=True)
-opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
+head = [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and n_.startswith('classifier')]
+body = [p_ for n_, p_ in model.named_parameters() if p_.requires_grad and not n_.startswith('classifier')]
+print('trainable params', sum(p_.numel() for p_ in params), 'head', sum(p_.numel() for p_ in head), flush=True)
+opt = torch.optim.AdamW([{'params': body, 'mult': 1.0}, {'params': head, 'mult': a.head_lr_mult}], lr=a.lr, weight_decay=0.01)
+
+
+def forward(ids, att):
+    if a.pool == 'cls':
+        return model(input_ids=ids, attention_mask=att).logits
+    h = model.base_model(input_ids=ids, attention_mask=att).last_hidden_state
+    m = att.unsqueeze(-1).to(h.dtype)
+    pooled = (h * m).sum(1) / m.sum(1).clamp(min=1)
+    return model.classifier(model.dropout(pooled))
 scaler = torch.amp.GradScaler('cuda', enabled=DEV == 'cuda' and bool(a.fp16))
 model.to(DEV)
 lossf = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pw).to(DEV))
@@ -112,11 +126,11 @@ while not done:
             log['sec_per_step_first30'] = sps; log['total_steps'] = total
         lr = a.lr * (step / warm if step < warm else max(0.0, (total - step) / max(1, total - warm)))
         for g in opt.param_groups:
-            g['lr'] = lr
+            g['lr'] = lr * g['mult']
         ids, att, y = collate(b)
         ids, att, y = ids.to(DEV), att.to(DEV), y.to(DEV)
-        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=DEV == 'cuda'):
-            logits = model(input_ids=ids, attention_mask=att).logits
+        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=DEV == 'cuda' and bool(a.fp16)):
+            logits = forward(ids, att)
         loss = lossf(logits.float(), y)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
@@ -155,7 +169,7 @@ try:
             ids = torch.full((len(b), m), tok.pad_token_id, dtype=torch.long); att = torch.zeros((len(b), m), dtype=torch.long)
             for j, i in enumerate(b):
                 ids[j, :len(venc[i])] = torch.tensor(venc[i]); att[j, :len(venc[i])] = 1
-            VP[b] = torch.sigmoid(model(input_ids=ids.to(DEV), attention_mask=att.to(DEV)).logits).float().cpu().numpy()
+            VP[b] = torch.sigmoid(forward(ids.to(DEV), att.to(DEV))).float().cpu().numpy()
     has = [c for c in range(L) if VY[:, c].sum()]
     log['val_macro_aupr'] = float(np.mean([average_precision_score(VY[:, c], VP[:, c]) for c in has]))
     log['val_micro_aupr'] = float(average_precision_score(VY.reshape(-1), VP.reshape(-1)))

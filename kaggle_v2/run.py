@@ -15,8 +15,8 @@ if os.path.exists('/kaggle/input'):
     sh('ls -R /kaggle/input | head')
 sh('python repo/src/translate_zh.py prep/train.jsonl prep/train_zh.jsonl 1.0 > translate.out 2>&1; tail -3 translate.out')
 CFG = {
-    'en': '--epochs 6 --neg_ratio 3 --bs 16 --lr 3e-5',
-    'enzh': '--epochs 6 --neg_ratio 3 --bs 16 --lr 3e-5 --extra prep/train_zh.jsonl',
+    'en': '--epochs 8 --neg_ratio 3 --bs 16 --lr 5e-5 --pool mean --head_lr_mult 20',
+    'enzh': '--epochs 8 --neg_ratio 3 --bs 16 --lr 5e-5 --pool mean --head_lr_mult 20 --extra prep/train_zh.jsonl',
 }
 for name, args in CFG.items():
     o = f'{W}/{name}'
