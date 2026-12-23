@@ -21,4 +21,5 @@ sh(f'python repo/src/evaluate_para.py model/contract-clause model_quantized.onnx
 sh(f'python repo/src/evaluate_para.py model/contract-clause model.onnx prep {W}/metrics_fp32.json repo/data/zh_test.jsonl 2>&1 | tail -8')
 sh(f'mkdir -p {W}/contract-clause/onnx && cp model/contract-clause/*.json {W}/contract-clause/ && cp model/contract-clause/onnx/model_quantized.onnx {W}/contract-clause/onnx/')
 sh(f'cp ck/train_log.json prep/data_stats.json translate.out train.out {W}/ && head -c 3000 prep/train_zh.jsonl > {W}/train_zh_sample.jsonl')
+sh(f'cp model/contract-clause/onnx/model.onnx {W}/model_fp32.onnx')
 sh(f'ls -la {W} {W}/contract-clause {W}/contract-clause/onnx')

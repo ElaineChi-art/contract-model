@@ -38,6 +38,17 @@ V = {
     'D_gather_only': dict(op_types_to_quantize=['Gather'], per_channel=False),
     'E_default_all_ops': dict(),
 }
+# D（只量化詞嵌入）誤差很小但 173 MB；誤差主要來自某些 MatMul 的激活值離群。以下保留部分 FFN 矩陣乘法為 fp32 試試看。
+import onnx
+_g = onnx.load(fp32, load_external_data=False).graph
+_mm = [n.name for n in _g.node if n.op_type == 'MatMul']
+ffn_out = [n for n in _mm if '/output/dense/' in n and '/attention/' not in n]
+ffn_in = [n for n in _mm if '/intermediate/dense/' in n]
+print('MatMul nodes', len(_mm), 'ffn_out', len(ffn_out), 'ffn_in', len(ffn_in), flush=True)
+base = dict(op_types_to_quantize=['MatMul', 'Gather'], per_channel=True)
+V['F_perchannel_keep_ffn_out_fp32'] = dict(base, nodes_to_exclude=ffn_out)
+V['G_perchannel_keep_ffn_in_fp32'] = dict(base, nodes_to_exclude=ffn_in)
+V['H_perchannel_keep_last4_ffn_fp32'] = dict(base, nodes_to_exclude=[n for n in ffn_out + ffn_in if any(f'layer.{i}/' in n for i in (8, 9, 10, 11))])
 for k, kw in V.items():
     p = os.path.join(mdir, 'onnx', f'q_{k}.onnx')
     t = time.time()
