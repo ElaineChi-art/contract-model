@@ -13,8 +13,9 @@ for (let i = 0; i < ref.texts.length; i++) {
   const js = row.map(r => r.score);
   const py = ref.probs[i];
   for (let c = 0; c < js.length; c++) maxDiff = Math.max(maxDiff, Math.abs(js[c] - py[c]));
+  // Python 端機率四捨五入到 6 位，近乎同分時 argmax 可能互換：只要 JS 最高分的類型在 Python 端也與最高分相差 < 1e-5 就算一致
   const am = a => a.indexOf(Math.max(...a));
-  if (am(js) === am(py)) top1Agree++;
+  if (Math.max(...py) - py[am(js)] < 1e-5) top1Agree++;
 }
 const zh = await classify(m, ['本契約之準據法為中華民國法律，並以臺灣臺北地方法院為第一審管轄法院。']);
 zh[0].sort((a, b) => b.score - a.score);

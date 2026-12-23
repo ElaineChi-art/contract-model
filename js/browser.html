@@ -19,7 +19,7 @@ try {
     const p = Array.from(logits.data, sig);
     p.forEach((v, c) => { maxDiff = Math.max(maxDiff, Math.abs(v - ref.probs[i][c])); });
     const am = a => a.indexOf(Math.max(...a));
-    if (am(p) === am(ref.probs[i])) top1++;
+    if (Math.max(...ref.probs[i]) - ref.probs[i][am(p)] < 1e-5) top1++;  // Python 端四捨五入到 6 位，同分容忍
   }
   window.RESULT = { ok: true, samples: ref.texts.length, max_abs_prob_diff: maxDiff, top1_agree: top1,
     ms_per_paragraph: (performance.now() - t0) / ref.texts.length, userAgent: navigator.userAgent };
